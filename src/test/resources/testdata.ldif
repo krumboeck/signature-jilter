@@ -1,0 +1,83 @@
+# Fictitious test data for the embedded LDAP server (no real persons).
+version: 1
+
+dn: ou=people,dc=example,dc=com
+objectClass: organizationalUnit
+ou: people
+
+dn: ou=users,dc=example,dc=com
+objectClass: organizationalUnit
+ou: users
+
+dn: uid=mmuster,ou=people,dc=example,dc=com
+objectClass: inetOrgPerson
+objectClass: extensibleObject
+uid: mmuster
+cn: Maxi Musterfrau
+sn: Musterfrau
+givenName: Maxi
+displayName: Maxi Musterfrau
+title: Teamleitung
+departmentNumber: 42
+mail: mmuster@example.com
+mailAddresses: mmuster@example.com
+mailAddresses: maxi.musterfrau@example.com
+telephoneNumber: +43 1 2345678
+jpegPhoto:: iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==
+
+dn: uid=uname,ou=people,dc=example,dc=com
+objectClass: inetOrgPerson
+uid: uname
+cn: Ulli Unbekannt
+sn: Unbekannt
+givenName: Ulli
+displayName: Ulli Unbekannt
+mail: uname@example.com
+
+# fictitious account carrying a template name in the description attribute
+# (for the template.ldap.template.attribute override tests)
+dn: uid=lsig,ou=people,dc=example,dc=com
+objectClass: inetOrgPerson
+uid: lsig
+cn: Lene Signatur
+sn: Signatur
+givenName: Lene
+displayName: Lene Signatur
+mail: lsig@example.com
+description: sig-ldap-override
+
+# fictitious account whose description points to a template that is
+# deliberately never created (default fallback tests)
+dn: uid=usig,ou=people,dc=example,dc=com
+objectClass: inetOrgPerson
+uid: usig
+cn: Ute Signatur
+sn: Signatur
+givenName: Ute
+displayName: Ute Signatur
+mail: usig@example.com
+description: sig-ldap-not-installed
+
+# AD-style entries (objectClasses of the ActiveDirectoryUser @Entry mapping)
+dn: cn=Anna Admin,ou=users,dc=example,dc=com
+objectClass: top
+objectClass: person
+objectClass: organizationalPerson
+objectClass: user
+cn: Anna Admin
+sn: Admin
+givenName: Anna
+displayName: Anna Admin
+name: Anna Admin
+mail: aadmin@example.com
+sAMAccountName: aadmin
+userPrincipalName: aadmin@example.com
+proxyAddresses: smtp:aadmin@example.com
+proxyAddresses: smtp:anna.admin@example.com
+title: Administratorin
+company: Example GmbH
+department: IT
+streetAddress: Musterstrasse 1
+postalCode: 1010
+l: Wien
+telephoneNumber: +43 1 9876543

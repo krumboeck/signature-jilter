@@ -1,0 +1,190 @@
+<project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+	xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+	<modelVersion>4.0.0</modelVersion>
+	<groupId>at.universalnet</groupId>
+	<artifactId>signature-jilter</artifactId>
+	<version>1.4.0</version>
+	<packaging>jar</packaging>
+
+	<name>signature-jilter</name>
+
+	<parent>
+		<groupId>org.springframework.boot</groupId>
+		<artifactId>spring-boot-starter-parent</artifactId>
+		<version>4.1.2</version>
+	</parent>
+
+	<properties>
+		<java.version>17</java.version>
+		<!-- Nicht vom Spring-Boot-Parent verwaltete Abhängigkeiten: eigene Version-Pins -->
+		<ayza.version>10.1.0</ayza.version>
+		<apache.tika.version>3.3.0</apache.tika.version>
+		<unboundid-ldapsdk.version>7.0.5</unboundid-ldapsdk.version>
+		<!-- jacoco-maven-plugin wird vom Spring-Boot-Parent 4.1.2 NICHT verwaltet
+		     (pluginManagement geprüft) — deshalb eigener Pin auf die aktuellste
+		     stabile Version 0.8.16. -->
+		<jacoco.version>0.8.16</jacoco.version>
+	</properties>
+
+	<dependencies>
+		<dependency>
+			<groupId>org.springframework.boot</groupId>
+			<artifactId>spring-boot-starter</artifactId>
+		</dependency>
+		<dependency>
+			<groupId>org.springframework.boot</groupId>
+			<artifactId>spring-boot-devtools</artifactId>
+			<optional>true</optional>
+		</dependency>
+		<dependency>
+			<groupId>org.springframework.ldap</groupId>
+			<artifactId>spring-ldap-core</artifactId>
+		</dependency>
+		<dependency>
+    		<groupId>org.apache.commons</groupId>
+    		<artifactId>commons-pool2</artifactId>
+		</dependency>
+		<!-- javax.inject:javax.inject ist EOL; Spring Boot 4 verlangt Jakarta EE 11
+		     (Version 2.0.1 wird vom spring-boot-starter-parent verwaltet). -->
+		<dependency>
+			<groupId>jakarta.inject</groupId>
+			<artifactId>jakarta.inject-api</artifactId>
+		</dependency>
+		<!-- Angus Mail "default provider": API- und Implementierungsklassen in einem
+		     Artefakt (Nachfolger des EOL com.sun.mail:jakarta.mail). Bringt
+		     jakarta.activation-api (compile) und angus-activation (runtime) transitiv
+		     mit, daher entfallen die bisherigen separaten Activation-Dependencies.
+		     Version 2.0.5 wird vom spring-boot-starter-parent verwaltet. -->
+		<dependency>
+			<groupId>org.eclipse.angus</groupId>
+			<artifactId>jakarta.mail</artifactId>
+		</dependency>
+		<!-- Ayza for PEM (Nachfolger von io.github.hakky54:sslcontext-kickstart-for-pem,
+		     das upstream zu dieser Koordinate RELOCIERT wurde). Packages und Klassen
+		     bleiben nl.altindag.ssl.* (inkl. SSLFactory.Builder und PemUtils) — nur die
+		     Maven-Koordinaten ändern sich. 10.1.0 ist die aktuellste stabile Version;
+		     ohne expliziten Umstieg würde Maven der POM-Relocation ohnehin implizit
+		     folgen (unsichtbares Artefakt-Churn im Dependency-Tree). -->
+		<dependency>
+			<groupId>io.github.hakky54</groupId>
+			<artifactId>ayza-for-pem</artifactId>
+			<version>${ayza.version}</version>
+		</dependency>
+		<dependency>
+			<groupId>org.apache.tika</groupId>
+			<artifactId>tika-core</artifactId>
+			<version>${apache.tika.version}</version>
+		</dependency>
+		<dependency>
+			<groupId>org.freemarker</groupId>
+			<artifactId>freemarker</artifactId>
+		</dependency>
+		<dependency>
+			<groupId>org.springframework.boot</groupId>
+			<artifactId>spring-boot-starter-test</artifactId>
+			<scope>test</scope>
+		</dependency>
+		<!-- Eingebettetes LDAP für Tests: Wrapper aus spring-ldap-test
+		     (Version vom Spring-Boot-Parent verwaltet), UnboundID-SDK
+		     muss separat gepinnt werden — spring-ldap-test 4.1.2 deklariert
+		     es nicht als Abhängigkeit. -->
+		<dependency>
+			<groupId>org.springframework.ldap</groupId>
+			<artifactId>spring-ldap-test</artifactId>
+			<scope>test</scope>
+		</dependency>
+		<dependency>
+			<groupId>com.unboundid</groupId>
+			<artifactId>unboundid-ldapsdk</artifactId>
+			<version>${unboundid-ldapsdk.version}</version>
+			<scope>test</scope>
+		</dependency>
+	</dependencies>
+
+	<build>
+		<plugins>
+			<plugin>
+				<groupId>org.springframework.boot</groupId>
+				<artifactId>spring-boot-maven-plugin</artifactId>
+			</plugin>
+
+			<!-- SBOM-Erzeugung nach Volkshilfe-Muster: KEINE eigene Version gepinnt,
+			     da spring-boot-starter-parent 4.1.2 cyclonedx-maven-plugin 2.9.3
+			     (aktuellste stabile Version) verwaltet. -->
+			<plugin>
+				<groupId>org.cyclonedx</groupId>
+				<artifactId>cyclonedx-maven-plugin</artifactId>
+				<executions>
+					<execution>
+						<!-- Überlagert die Default-Execution des Spring-Boot-Parents
+						     (generate-resources, Ausgabe target/classes/META-INF/sbom,
+						     nur JSON): makeAggregateBom läuft bei verify mit
+						     Standard-Ausgabe target/bom.json + target/bom.xml für die
+						     Archivierung im Jenkinsfile. -->
+						<id>default</id>
+						<phase>verify</phase>
+						<goals>
+							<goal>makeAggregateBom</goal>
+						</goals>
+						<configuration>
+							<outputDirectory>${project.build.directory}</outputDirectory>
+							<outputName>bom</outputName>
+							<outputFormat>all</outputFormat>
+						</configuration>
+					</execution>
+				</executions>
+			</plugin>
+
+			<!-- OWASP dependency-check nach Volkshilfe-Muster: Version 12.2.2 gepinnt
+			     (wird nicht vom Spring-Boot-Parent verwaltet). -->
+			<plugin>
+				<groupId>org.owasp</groupId>
+				<artifactId>dependency-check-maven</artifactId>
+				<version>12.2.2</version>
+				<configuration>
+					<formats>
+						<format>HTML</format>
+						<format>XML</format>
+					</formats>
+					<!-- failBuildOnCVSS bewusst NICHT aktiviert (Volkshilfe-Muster):
+					     Bericht ist informativ, kein Build-Gate auf CVSS-Score.
+					<failBuildOnCVSS>7</failBuildOnCVSS>
+					-->
+				</configuration>
+				<executions>
+					<execution>
+						<goals>
+							<goal>check</goal>
+						</goals>
+					</execution>
+				</executions>
+			</plugin>
+
+			<!-- JaCoCo Coverage-Messung: prepare-agent konfiguriert den Surefire-JVM,
+			     report erzeugt target/site/jacoco/jacoco.xml im selben verify-Lauf
+			     (kein zweiter Maven-Lauf im Jenkins-Job nötig). Version-Pin mit
+			     Begründung siehe properties (Parent verwaltet jacoco nicht). -->
+			<plugin>
+				<groupId>org.jacoco</groupId>
+				<artifactId>jacoco-maven-plugin</artifactId>
+				<version>${jacoco.version}</version>
+				<executions>
+					<execution>
+						<id>prepare-agent</id>
+						<goals>
+							<goal>prepare-agent</goal>
+						</goals>
+					</execution>
+					<execution>
+						<id>report</id>
+						<phase>verify</phase>
+						<goals>
+							<goal>report</goal>
+						</goals>
+					</execution>
+				</executions>
+			</plugin>
+		</plugins>
+	</build>
+
+</project>
