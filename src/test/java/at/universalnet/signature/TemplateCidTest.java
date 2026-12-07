@@ -180,8 +180,16 @@ class TemplateCidTest {
 		MimeMessage message = htmlMessage("<html><body>hi sig#sig#sig</body></html>");
 		applier.applyTemplate(message);
 
-		Multipart multipart = (Multipart) message.getContent();
-		assertEquals(2, multipart.getCount(), "html part + logo part expected");
+		// Since 1.4.1: the html branch wraps into multipart/related with the
+		// logo part — html + logo inside, nothing loose at the root.
+		Multipart root = (Multipart) message.getContent();
+		assertEquals(1, root.getCount(), "the single html branch expected, got " + root.getCount());
+		BodyPart relatedBranch = root.getBodyPart(0);
+		assertTrue(relatedBranch.getContentType().startsWith("multipart/related"),
+				"logo part must sit in multipart/related with the html (since 1.4.1); got "
+						+ relatedBranch.getContentType());
+		Multipart multipart = (Multipart) relatedBranch.getContent();
+		assertEquals(2, multipart.getCount(), "html part + logo part inside related");
 
 		BodyPart htmlPart = multipart.getBodyPart(0);
 		String html = htmlPart.getContent().toString();
@@ -236,18 +244,44 @@ class TemplateCidTest {
 
 		applier.applyTemplate(message);
 
-		Multipart multipart = (Multipart) message.getContent();
-		// 2 html parts + 1 shared logo part
-		assertEquals(3, multipart.getCount(), "two html parts + ONE deduplicated logo part expected");
+		// Since 1.4.1: both html parts are rendered parts; the first wraps
+		// into multipart/related(html, logo) — the deduplicated logo part
+		// sits inside that related, the second html branch carries the
+		// same CID reference (the invariant below proves it matches).
+		Multipart root = (Multipart) message.getContent();
+		assertEquals(2, root.getCount(), "two html branches expected at the alternative root");
+		BodyPart relatedBranch = root.getBodyPart(0);
+		assertTrue(relatedBranch.getContentType().startsWith("multipart/related"),
+				"the first rendered html must be wrapped in multipart/related; got "
+						+ relatedBranch.getContentType());
+		Multipart related = (Multipart) relatedBranch.getContent();
+		assertEquals(2, related.getCount(), "html part + ONE deduplicated logo part inside related");
 
-		String htmlOne = multipart.getBodyPart(0).getContent().toString();
-		String htmlTwo = multipart.getBodyPart(1).getContent().toString();
+		String htmlOne = related.getBodyPart(0).getContent().toString();
+		String htmlTwo = root.getBodyPart(1).getContent().toString();
 		assertEquals(cidValueOf(htmlOne), cidValueOf(htmlTwo),
 				"the same file must yield the same CID value in the whole mail");
 
-		BodyPart logoPart = multipart.getBodyPart(2);
+		BodyPart logoPart = related.getBodyPart(1);
 		assertEquals(cidValueOf(htmlOne), unbracketed(logoPart.getHeader("Content-ID")[0]),
 				"Issue #8: the single part's Content-ID must exactly match both references after <>-trim");
+		assertEquals(1, countImageParts(root),
+				"exactly one image part in the whole tree (dedupe across parts)");
+	}
+
+	/** Counts image/* parts anywhere in the tree — the dedupe proof (one part per distinct image). */
+	private static int countImageParts(Multipart multipart) throws Exception {
+		int images = 0;
+		for (int i = 0; i < multipart.getCount(); i++) {
+			BodyPart part = multipart.getBodyPart(i);
+			Object content = part.getContent();
+			if (content instanceof Multipart inner) {
+				images += countImageParts(inner);
+			} else if (part.getContentType() != null && part.getContentType().startsWith("image/")) {
+				images++;
+			}
+		}
+		return images;
 	}
 
 	@Test

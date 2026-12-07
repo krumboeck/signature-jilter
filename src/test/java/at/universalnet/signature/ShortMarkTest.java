@@ -407,8 +407,15 @@ class ShortMarkTest {
 		MimeMessage message = htmlMessage("<html><body>Hi #signature#</body></html>");
 		applier.applyTemplate(message);
 
-		Multipart multipart = (Multipart) message.getContent();
-		assertEquals(2, multipart.getCount(), "html part + logo part expected");
+		// Since 1.4.1: html + logo part pair up inside multipart/related.
+		Multipart root = (Multipart) message.getContent();
+		assertEquals(1, root.getCount(), "the single html branch expected, got " + root.getCount());
+		BodyPart relatedBranch = root.getBodyPart(0);
+		assertTrue(relatedBranch.getContentType().startsWith("multipart/related"),
+				"logo part must sit in multipart/related with the html (since 1.4.1); got "
+						+ relatedBranch.getContentType());
+		Multipart multipart = (Multipart) relatedBranch.getContent();
+		assertEquals(2, multipart.getCount(), "html part + logo part inside related");
 
 		BodyPart htmlPart = multipart.getBodyPart(0);
 		String html = htmlPart.getContent().toString();

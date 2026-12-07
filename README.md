@@ -339,7 +339,7 @@ The person entry's photo (e.g. the AD `thumbnailPhoto` attribute) can be embedde
 | Mode | Template usage | Result |
 |------|----------------|--------|
 | `dataurl` (default) | `<img src="${toDataUrl(ldap.thumbnailPhoto)}">` | photo is inlined as a `data:image/jpeg;base64,…` URL — self-contained, no extra MIME part |
-| `cid` | `<img src="cid:${photoCid}">` | photo is attached as its own MIME part (`Content-Type: image/jpeg` detected via Tika, `Content-ID: <signature-photo.<rand>@signature.jilter>`, `Content-Disposition: inline`) and referenced by Content-ID — smaller html body, but the message becomes a multipart with the photo part |
+| `cid` | `<img src="cid:${photoCid}">` | photo is attached as its own MIME part (`Content-Type: image/jpeg` detected via Tika, `Content-ID: <signature-photo.<rand>@signature.jilter>`, `Content-Disposition: inline`) and referenced by Content-ID — smaller html body, but the message becomes a multipart with the photo part (inside a `multipart/related` together with the html part, see below) |
 | `none` | (no photo placeholders) | no photo placeholder is provided at all |
 
 Since 1.2.1 `toDataUrl` also works with the FreeMarker-wrapped attribute value (the 1.2 engine passed a `ByteArrayModel` wrapper into the method, which made `${toDataUrl(ldap.thumbnailPhoto)}` fail with `TemplateModelException` and the photo disappear behind `<#attempt>`/`<#recover>` workarounds).
@@ -363,7 +363,7 @@ Configuration:
 Behaviour:
 
 1. **Mode per mark:** the effective mode for a signature mark is the per-template override (`template.photo-mode-overrides.<name>`) for the resolved template name, falling back to the global `template.photo-mode`.
-2. **cid mode:** the data model provides `${photoCid}`; the photo part is appended to the message multipart after the template was applied. The photo is read from the first mapped photo attribute with data (`thumbnailPhoto`, `jpegPhoto`, `photo`).
+2. **cid mode:** the data model provides `${photoCid}`; the photo part is placed in a `multipart/related` together with the html part after the template was applied (RFC 2387 — the html root references the images, the images sit next to it; an `alternative(plain, html)` becomes `alternative(plain, related(html, photo))`). The photo is read from the first mapped photo attribute with data (`thumbnailPhoto`, `jpegPhoto`, `photo`); the same image dedupes to ONE part with ONE Content-ID per mail, however many marks reference it.
 3. **Fallback without photo:** in `cid` mode, a person without a photo gets an **empty** `photoCid` (the `<img src="cid:">` reference stays dead) and **no** MIME part — the mail is never rejected because of a missing photo. Templates that want a clean fallback can use `<#if photoCid?has_content>…</#if>`.
 4. **dataurl/none modes:** the message structure is left completely unchanged (no multipart wrapping, no extra parts).
 5. **Per-recipient granularity** is intentionally not implemented: the mode is a property of the template (per mark), not of the recipient — consistent with the template name resolution, where the mark (and optionally its alias address) decides which person data is used.

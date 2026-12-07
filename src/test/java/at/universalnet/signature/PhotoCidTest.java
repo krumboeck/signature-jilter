@@ -146,10 +146,6 @@ class PhotoCidTest {
 		return message;
 	}
 
-	private BodyPart textPartOf(Multipart multipart, int index) throws Exception {
-		return multipart.getBodyPart(index);
-	}
-
 	private void writeTemplate(String name, String content) throws IOException {
 		Files.writeString(templateDir.resolve(name), content, StandardCharsets.UTF_8);
 	}
@@ -184,15 +180,23 @@ class PhotoCidTest {
 		MimeMessage message = htmlMessage("<html><body>hi sig#sig#sig</body></html>");
 		applier.applyTemplate(message);
 
-		Multipart multipart = (Multipart) message.getContent();
-		assertTrue(multipart.getCount() == 2, "html part + photo part expected, got " + multipart.getCount());
+		// Since 1.4.1: the html branch wraps into multipart/related with the
+		// photo part — no loose image part at the alternative root.
+		Multipart root = (Multipart) message.getContent();
+		assertTrue(root.getCount() == 1, "the single html branch expected, got " + root.getCount());
+		BodyPart relatedBranch = root.getBodyPart(0);
+		assertTrue(relatedBranch.getContentType().startsWith("multipart/related"),
+				"photo part must sit in multipart/related with the html (since 1.4.1); got "
+						+ relatedBranch.getContentType());
+		Multipart related = (Multipart) relatedBranch.getContent();
+		assertEquals(2, related.getCount(), "html part + photo part inside related");
 
-		BodyPart htmlPart = textPartOf(multipart, 0);
+		BodyPart htmlPart = related.getBodyPart(0);
 		String html = htmlPart.getContent().toString();
 		assertTrue(html.contains("Foto Fränzi"), "template must render with person data; body: " + html);
 		assertTrue(!html.contains("${photoCid}"), "placeholder must be replaced; body: " + html);
 
-		BodyPart photoPart = textPartOf(multipart, 1);
+		BodyPart photoPart = related.getBodyPart(1);
 		assertTrue(photoPart.getContentType().startsWith("image/jpeg"),
 				"photo part content type expected image/jpeg, got " + photoPart.getContentType());
 		String[] contentIdHeaders = photoPart.getHeader("Content-ID");
@@ -297,13 +301,16 @@ class PhotoCidTest {
 		properties.setPhotoMode("dataurl");
 		properties.getPhotoModeOverrides().put("special", "cid");
 
-		// special template -> cid -> photo part (fresh applier, as the
-		// production code creates one applier per message)
+		// special template -> cid -> photo part in a related wrap (fresh
+		// applier, as the production code creates one applier per message)
 		TemplateApplier applier = applier(properties, mail -> photoUser());
 		MimeMessage specialMessage = htmlMessage("<html><body>hi sig#special#sig</body></html>");
 		applier.applyTemplate(specialMessage);
-		assertEquals(2, ((Multipart) specialMessage.getContent()).getCount(),
-				"per-template cid override must add the photo part");
+		Multipart specialRoot = (Multipart) specialMessage.getContent();
+		assertEquals(1, specialRoot.getCount(), "per-template cid override wraps the html branch (no loose part)");
+		assertTrue(specialRoot.getBodyPart(0).getContentType().startsWith("multipart/related"),
+				"the cid override must build related(html, photo); got "
+						+ specialRoot.getBodyPart(0).getContentType());
 
 		// plain template -> global dataurl -> unchanged structure
 		TemplateApplier plainApplier = applier(properties, mail -> photoUser());

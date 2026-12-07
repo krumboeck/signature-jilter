@@ -3,6 +3,42 @@
 All notable changes to this project are documented here. The format is based
 on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.4.2] — 2026-12-04
+
+### Fixed
+
+- Plain-only mails no longer get an orphaned photo part: when the mark is
+  replaced ONLY in `text/plain` (plain string body or a multipart without
+  any html branch), the cid photo mode does not build the photo MIME part
+  at all. `text/plain` can never reference a Content-ID, so the part was
+  unavoidably orphaned and showed up as the only visible "attachment" in
+  the recipient client. A plain signature has no photo — exactly like the
+  old dataurl behaviour, where no image ever appeared in plain. The
+  message structure stays what it was (a simple plain mail does not even
+  become multipart). Mails with an html branch keep the 1.4.1 behaviour
+  unchanged (photo part inside `multipart/related`); the same photo in
+  plain and html still dedupes to one part.
+
+## [1.4.1] — 2026-12-04
+
+### Fixed
+
+- CID inline images (photo-cid mode and template `cid()`) now sit in a
+  `multipart/related` subtree together with the html part that references
+  them (RFC 2387) instead of hanging loose at the alternative/mixed root:
+  `alternative(plain, html)` becomes `alternative(plain,
+  related(html, images…))`. Mail clients that display root-level CID parts
+  as an extra attachment block next to the inline image (Roundcube, Apple
+  Mail) no longer show the duplicate. A sender's existing
+  `multipart/related` is reused (parts are appended, no nesting); real
+  attachments stay untouched siblings; without CID parts the structure is
+  byte-identical to before.
+- Photo-cid dedupe: the same image in one mail (multipart/alternative with
+  the mark in plain AND html) embeds as ONE MIME part with ONE Content-ID —
+  every mark replacement references the same `cid:` value. The orphaned
+  plain photo part (own CID, no reference) is gone. Images larger than
+  1 MiB embed per mark as before (no boxed-list key for megabytes).
+
 ## [1.4.0] — 2026-11-23
 
 ### Added

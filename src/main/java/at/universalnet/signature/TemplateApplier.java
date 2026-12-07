@@ -86,6 +86,19 @@ public class TemplateApplier {
 
 	private static final String MODEL_KEY_PHOTO_CID = "photoCid";
 
+	/**
+	 * Photo dedupe cap (since 1.4.1): images up to this size dedupe across
+	 * marks via a boxed list key; larger ones embed per mark as before
+	 * (boxing megabytes is not worth the risk, and identity keys would
+	 * collide — never a wrong-image trade).
+	 */
+	private static final int PHOTO_DEDUPE_MAX_BYTES = 1_048_576;
+
+	/** RFC 2387 container that pairs the html root with its inline images. */
+	private static final String MULTIPART_RELATED = "multipart/related";
+
+	private static final String HEADER_CONTENT_ID = "Content-ID";
+
 	private static final String TRACE_ALL = "all";
 
 	private final MilterHandlerProperties properties;
@@ -115,6 +128,39 @@ public class TemplateApplier {
 	 * by {@link #attachPendingInlineParts()} after applyTemplate.
 	 */
 	private final List<BodyPart> pendingInlineParts = new ArrayList<>();
+
+	/**
+	 * CID cache of the photo mode (dedupe): image bytes (identity
+	 * or array equality) -> the already created CID value entry. The same
+	 * photo in ONE mail yields ONE Content-ID and ONE MIME part, whatever
+	 * number of marks reference it (multipart/alternative plain+html, both
+	 * marks in one part) — the same mechanic TemplateCidMethod applies per
+	 * file path. Per applier instance = per mail (MilterHandler creates a
+	 * new applier for every message).
+	 *
+	 * <p>Since 1.4.2 the entry also tracks whether the MIME part was
+	 * already BUILT: a plain-target render (text/plain cannot reference a
+	 * Content-ID) generates/reuses the value but defers the part — the
+	 * first html-target render of the same mail builds it. A plain-only
+	 * mail therefore never gets an orphaned photo part.
+	 */
+	private final Map<List<Byte>, PhotoCidEntry> photoCidCache = new HashMap<>();
+
+	/**
+	 * Cached photo CID of one image: the placeholder value plus whether
+	 * the MIME part was already built and parked in the pending list
+	 * (since 1.4.2 — only an html-target render builds parts).
+	 */
+	private static final class PhotoCidEntry {
+
+		final String cid;
+
+		boolean built;
+
+		PhotoCidEntry(String cid) {
+			this.cid = cid;
+		}
+	}
 
 	private final TemplateCidMethod templateCidMethod;
 
@@ -190,14 +236,32 @@ public class TemplateApplier {
 	/**
 	 * Appends the inline parts created during template application (cid
 	 * photo mode with photo, template directory files via {@code cid()})
-	 * to the message: a multipart/related structure is created or reused so
-	 * the inline images sit next to the text they belong to, as every
-	 * mainstream mail client expects for Content-ID references. String
-	 * content messages become multipart/related with the rendered text
-	 * (represented as a message part) plus the inline parts. Without
-	 * pending inline parts the message structure is left completely
-	 * unchanged (dataurl/none mode, no photo in LDAP, no cid() calls or
-	 * only missing files).
+	 * to the message (since 1.4.1):
+	 *
+	 * <p><b>Multipart messages:</b> the first html text part that was
+	 * actually rendered (the mark was replaced in it) moves into a new
+	 * multipart/related together with all pending inline parts — RFC 2387:
+	 * the root part references the images, the images sit next to it.
+	 * Clients that show root-level CID parts as attachment blocks
+	 * (Roundcube, Apple Mail) no longer see one. A
+	 * multipart/alternative(plain, html) becomes
+	 * alternative(plain, related(html, images…)) — plain stays untouched;
+	 * attachments deeper in the tree stay siblings, nothing is moved
+	 * except the rendered html part. When the html part already sits in a
+	 * multipart/related (sender inline image), the pending parts are
+	 * appended there — no nested related.
+	 *
+	 * <p>Without a rendered html part (plain-only multipart) the parts
+	 * attach at the root multipart as before 1.4.1 — plain text cannot
+	 * reference images, the parts stay the attachments they were.
+	 *
+	 * <p><b>String content messages:</b> the rendered body wraps together
+	 * with the inline part(s) into a new multipart/related (unchanged
+	 * since 1.4.0).
+	 *
+	 * <p>Without pending inline parts the message structure is left
+	 * completely unchanged (dataurl/none mode, no photo in LDAP, no
+	 * cid() calls or only missing files).
 	 */
 	private void attachPendingInlineParts(MimeMessage message)
 			throws MessagingException, IOException {
@@ -207,10 +271,14 @@ public class TemplateApplier {
 		LOG.debug("Attaching " + pendingInlineParts.size() + " inline part(s)");
 
 		Object content = message.getContent();
-		if (content instanceof Multipart) {
-			Multipart multipart = (Multipart) content;
-			for (BodyPart inlinePart : pendingInlineParts) {
-				multipart.addBodyPart(inlinePart);
+		if (content instanceof Multipart multipart) {
+			HtmlHostLocation location = findRenderedHtmlHost(multipart);
+			if (location != null) {
+				attachPendingInto(location);
+			} else {
+				for (BodyPart inlinePart : pendingInlineParts) {
+					multipart.addBodyPart(inlinePart);
+				}
 			}
 			message.setContent(multipart, multipart.getContentType());
 			message.saveChanges();
@@ -236,6 +304,138 @@ public class TemplateApplier {
 		if (contentType != null && contentType.startsWith(MIMETYPE_TEXT_HTML)) {
 			LOG.debug("Original html content type replaced by multipart/related: {}", contentType);
 		}
+	}
+
+	/**
+	 * Where the pending inline parts belong (related wrap): the parent
+	 * multipart of the html part that was rendered in THIS run, plus the
+	 * part itself and its index — everything the wrap needs in one pass.
+	 *
+	 * <p>Selection: the FIRST inline html part that carries a
+	 * {@code cid:…} reference to one of the pending parts (photo-cid and
+	 * cid() parts alike qualify). Plain parts never qualify (they cannot
+	 * reference images). "First" keeps the choice deterministic:
+	 * alternative(plain, html) selects the html branch,
+	 * mixed(alternative(plain, html), attachment) descends into the
+	 * alternative.
+	 *
+	 * <p>When the html part already sits inside a multipart/related (the
+	 * sender embedded inline images), that related is the target — the
+	 * pending parts are appended there, no nested related.
+	 */
+	private record HtmlHostLocation(BodyPart htmlPart, Multipart parent, int index) {
+	}
+
+	/**
+	 * Locates the html host for the pending inline parts (related wrap).
+	 *
+	 * @return the location, or null when no html part references a pending
+	 *         part (plain-only multipart, dataurl-only templates) — the
+	 *         parts then attach at the root multipart as before 1.4.1
+	 */
+	private HtmlHostLocation findRenderedHtmlHost(Multipart root) throws MessagingException, IOException {
+		for (int i = 0; i < root.getCount(); i++) {
+			BodyPart part = root.getBodyPart(i);
+			Object partContent = part.getContent();
+			if (partContent instanceof Multipart nested) {
+				HtmlHostLocation location = findRenderedHtmlHost(nested);
+				if (location != null) {
+					return location;
+				}
+				continue;
+			}
+			if (!isInlineHtml(part)) {
+				continue;
+			}
+			String html = partContent instanceof String text ? text : "";
+			if (!referencesPendingPart(html)) {
+				continue;
+			}
+			return new HtmlHostLocation(part, root, i);
+		}
+		return null;
+	}
+
+	/** Whether the part is inline AND text/html (candidate for the related root). */
+	private static boolean isInlineHtml(BodyPart part) throws MessagingException {
+		String disp = part.getDisposition();
+		if (disp != null && !disp.equalsIgnoreCase(Part.INLINE)) {
+			return false;
+		}
+		String contentType = part.getContentType();
+		return contentType != null && contentType.startsWith(MIMETYPE_TEXT_HTML);
+	}
+
+	/**
+	 * Whether the html carries a Content-ID reference to one of the
+	 * pending inline parts (related wrap) — references to images the SENDER
+	 * embedded do not qualify (their parts are not pending here, so a
+	 * sender-related message stays untouched).
+	 */
+	private boolean referencesPendingPart(String html) throws MessagingException {
+		if (html == null || html.isEmpty()) {
+			return false;
+		}
+		for (BodyPart inlinePart : pendingInlineParts) {
+			String[] contentIds = inlinePart.getHeader(HEADER_CONTENT_ID);
+			if (contentIds == null || contentIds.length == 0) {
+				continue;
+			}
+			String cidValue = unbracket(contentIds[0]);
+			if (!cidValue.isEmpty() && html.contains("cid:" + cidValue)) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/** Content-ID header value without the angle brackets (RFC 2392). */
+	private static String unbracket(String contentIdHeader) {
+		String value = contentIdHeader.trim();
+		if (value.startsWith("<")) {
+			value = value.substring(1);
+		}
+		if (value.endsWith(">")) {
+			value = value.substring(0, value.length() - 1);
+		}
+		return value;
+	}
+
+	/**
+	 * Places the pending inline parts next to the rendered html part
+	 * (related wrap):
+	 *
+	 * <p>Plain parent (alternative, mixed…): the html part moves into a
+	 * new multipart/related together with all pending parts, and the
+	 * related replaces the html part at its index —
+	 * alternative(plain, html) becomes alternative(plain, related(html,
+	 * photo)), siblings and their positions stay untouched.
+	 *
+	 * <p>Already-related parent (sender inline images): the pending parts
+	 * are appended — no nested related.
+	 */
+	private void attachPendingInto(HtmlHostLocation location) throws MessagingException {
+		if (location.parent().getContentType() != null
+				&& location.parent().getContentType().startsWith(MULTIPART_RELATED)) {
+			for (BodyPart inlinePart : pendingInlineParts) {
+				location.parent().addBodyPart(inlinePart);
+			}
+			return;
+		}
+		MimeMultipart related = new MimeMultipart("related");
+		related.addBodyPart(location.htmlPart());
+		for (BodyPart inlinePart : pendingInlineParts) {
+			related.addBodyPart(inlinePart);
+		}
+		location.parent().removeBodyPart(location.index());
+		location.parent().addBodyPart(relatedPart(related), location.index());
+	}
+
+	/** Wraps a MimeMultipart into its BodyPart carrier. */
+	private static MimeBodyPart relatedPart(MimeMultipart related) throws MessagingException {
+		MimeBodyPart part = new MimeBodyPart();
+		part.setContent(related, related.getContentType());
+		return part;
 	}
 
 	private void applyTemplate(Multipart multipart)
@@ -367,7 +567,7 @@ public class TemplateApplier {
 			// Template CID method (Issue #6): cid('logo.png') embeds files
 			// from the template directory as MIME part and returns the CID.
 			root.put("cid", templateCidMethod);
-			String photoCid = providePhotoCid(photoMode, personAttributes);
+			String photoCid = providePhotoCid(photoMode, personAttributes, contentType);
 			if (photoCid != null) {
 				root.put(MODEL_KEY_PHOTO_CID, photoCid);
 			} else if (PHOTO_MODE_CID.equals(photoMode)) {
@@ -449,7 +649,7 @@ public class TemplateApplier {
 		root.put("mailAddress", fromAddress);
 		root.put("toDataUrl", toDataUrlMethod);
 		root.put("cid", templateCidMethod);
-		String photoCid = providePhotoCid(photoMode, personAttributes);
+		String photoCid = providePhotoCid(photoMode, personAttributes, contentType);
 		if (photoCid != null) {
 			root.put(MODEL_KEY_PHOTO_CID, photoCid);
 		} else if (PHOTO_MODE_CID.equals(photoMode)) {
@@ -506,15 +706,36 @@ public class TemplateApplier {
 	/**
 	 * Photo embedding for one mark (Issue #5, cid mode): when the effective
 	 * photo mode is {@code cid} and the person has a photo, a random
-	 * Content-ID core is generated, the corresponding MIME photo part is
-	 * created and parked for {@link #attachPendingInlineParts(MimeMessage)},
-	 * and the photoCid placeholder value is returned for the data model.
+	 * Content-ID core is generated and the photoCid placeholder value is
+	 * returned for the data model.
 	 *
+	 * <p>Dedupe (since 1.4.1): the same image bytes in ONE mail reuse the
+	 * already created CID value — one part per image, no matter how many
+	 * marks reference it. A multipart/alternative with the mark in plain
+	 * and html therefore carries ONE photo part referenced by both.
+	 *
+	 * <p>Since 1.4.2 the part is only BUILT when the target structure can
+	 * reference it: {@code src="cid:…"} exists solely in text/html, so a
+	 * plain-target render (the mark sits in a text/plain part) defers the
+	 * MIME part; the first html-target render of the same photo builds and
+	 * parks it for {@link #attachPendingInlineParts(MimeMessage)}. A
+	 * plain-only mail (plain string body, multipart without any html
+	 * branch) therefore never gets a photo part — a plain signature has no
+	 * photo, like the old dataurl behaviour where no image ever appeared
+	 * in plain.
+	 *
+	 * @param photoMode
+	 *            the effective photo mode of the mark's template
+	 * @param personAttributes
+	 *            the person entry of the mark's mail address
+	 * @param targetContentType
+	 *            the content type of the part this render splices its
+	 *            output into (only text/html targets build a part)
 	 * @return the photoCid placeholder value, or null when this mark does
 	 *         not get a CID photo (dataurl/none mode, cid mode without
 	 *         photo)
 	 */
-	private String providePhotoCid(String photoMode, Object personAttributes) {
+	private String providePhotoCid(String photoMode, Object personAttributes, String targetContentType) {
 		if (!PHOTO_MODE_CID.equals(photoMode)) {
 			return null;
 		}
@@ -523,18 +744,61 @@ public class TemplateApplier {
 			LOG.debug("Photo mode cid, but person has no photo — no photo part");
 			return null;
 		}
-		String photoCid = signaturePhotoService.generatePhotoCid();
-		try {
-			pendingInlineParts.add(signaturePhotoService.buildPhotoPart(photo, photoCid));
-		} catch (MessagingException e) {
-			// Building the photo part must never fail the mail; the absent
-			// placeholder renders the template without a working CID
-			// reference (documented fallback).
-			LOG.error("Could not build the photo MIME part for photoCid " + photoCid, e);
+		boolean htmlTarget = targetContentType != null && targetContentType.startsWith(MIMETYPE_TEXT_HTML);
+		List<Byte> cacheKey = photoCidKey(photo);
+		PhotoCidEntry entry = null;
+		if (cacheKey != null) {
+			entry = photoCidCache.get(cacheKey);
+		}
+		if (entry == null) {
+			String photoCid = signaturePhotoService.generatePhotoCid();
+			entry = new PhotoCidEntry(photoCid);
+			if (cacheKey != null) {
+				photoCidCache.put(cacheKey, entry);
+			}
+			LOG.debug("Photo CID placeholder for this mark: " + photoCid);
+		} else {
+			LOG.debug("Photo already embedded in this mail — reusing CID value");
+		}
+		if (htmlTarget && !entry.built) {
+			try {
+				pendingInlineParts.add(signaturePhotoService.buildPhotoPart(photo, entry.cid));
+				entry.built = true;
+			} catch (MessagingException e) {
+				// Building the photo part must never fail the mail; the absent
+				// placeholder renders the template without a working CID
+				// reference (documented fallback).
+				LOG.error("Could not build the photo MIME part for photoCid " + entry.cid, e);
+				return null;
+			}
+		} else if (!htmlTarget) {
+			LOG.debug("Plain target cannot reference a CID — photo part deferred (built only when an html target renders)");
+		}
+		return entry.cid;
+	}
+
+	/**
+	 * Dedupe key of the photo bytes (dedupe): a List view of the array
+	 * — List.equals compares element-wise, so two arrays with equal
+	 * content share one key even when they are distinct instances (fresh
+	 * resolver calls), while the common case (the same instance read
+	 * twice from one person entry) hits the fast identity path of
+	 * AbstractList.equals.
+	 *
+	 * @return the key, or null when the photo is too large to dedupe
+	 *         (boxing 1 MB+ into a list is not worth it — such images
+	 *         embed per mark exactly as before 1.4.1; never a wrong-image
+	 *         risk)
+	 */
+	private static List<Byte> photoCidKey(byte[] photo) {
+		if (photo.length > PHOTO_DEDUPE_MAX_BYTES) {
 			return null;
 		}
-		LOG.debug("Photo CID placeholder for this mark: " + photoCid);
-		return photoCid;
+		List<Byte> key = new ArrayList<>(photo.length);
+		for (byte b : photo) {
+			key.add(b);
+		}
+		return key;
 	}
 
 	private String getExtension(String contentType) {
